@@ -9,4 +9,5 @@ SRC_URI += "\
     file://0207-rpisense.c.patch \ 
     file://0208-rpisense.h.patch \ 
     file://0209-vextctl.c.patch \ 
+    file://0210-simon.c.patch \ 
 "

@@ -184,6 +184,7 @@ do_build:prepend () {
 do_install_apps () {
 
     usr_do_install_file_root "${IB_TARGET}/build/src/examples/hello"
+    usr_do_install_file_root "${IB_TARGET}/build/src/examples/simon"
 
     # Installation of modules if any
 

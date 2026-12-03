@@ -1,6 +1,6 @@
---- /dev/null
-+++ ./configs/virt32_defconfig
-@@ -0,0 +1,22 @@
+--- a/configs/virt32_defconfig
++++ b/configs/virt32_defconfig
+@@ -0,0 +1,23 @@
 +# Buildroot configuration for the virt32 (armv7, QEMU virt) platform — the
 +# 32-bit twin of virt64_defconfig, kept MINIMAL on purpose: buildroot expands
 +# it through Kconfig at `make virt32_defconfig`, so only the selections live
@@ -23,3 +23,5 @@
 +BR2_PACKAGE_UTIL_LINUX_AGETTY=y
 +BR2_TARGET_ROOTFS_CPIO=y
 +BR2_TARGET_ROOTFS_CPIO_FULL=y
++BR2_PACKAGE_EVTEST=y
+\ No newline at end of file

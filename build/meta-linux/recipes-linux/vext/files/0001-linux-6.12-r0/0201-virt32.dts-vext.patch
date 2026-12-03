@@ -8,7 +8,7 @@
 +        compatible = "virt32,vext";       /* clé de matching avec le driver */
 +        reg = <0x00 0x08804000 0x00 0x1000>;  /* adresse 64 bits, taille 64 bits */
 +        interrupts = <0x00 0x0d 0x04>;    /* SPI, n°13, niveau haut */
-+        platform_type = "virt";
++        platform_type = "virt32";
 +    };
 +
  	psci {

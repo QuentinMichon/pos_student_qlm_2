@@ -1,0 +1,251 @@
+--- a/src/examples/simon.c
++++ b/src/examples/simon.c
+@@ -0,0 +1,247 @@
++/*
++ * simon.c - POS lab08, étape 8.4
++ *
++ * Jeu du Simon sur vExt (virt32) :
++ *   - LEDs pilotées via le framework LED (/sys/class/leds/vext_ledN/brightness)
++ *   - switches lus via le framework input (/dev/input/event0)
++ *
++ * Disposition (cf. rpisense.c) :
++ *   LED0 = centre, LED1 = gauche, LED2 = haut, LED3 = droite, LED4 = bas
++ * Seules les LEDs 1 à 4 sont utilisées pour la séquence ; la LED centrale
++ * indique au joueur que c'est à lui de jouer.
++ */
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <errno.h>
++#include <poll.h>
++#include <linux/input.h>
++
++#define NB_LEDS		5
++#define LED_CENTER	0
++#define MAX_ROUNDS	20
++
++#define LED_PATH_FMT	"/sys/class/leds/vext_led%d/brightness"
++#define INPUT_DEV	"/dev/input/event0"
++
++#define T_START_MS	1000	/* pause entre l'extinction et la séquence */
++#define T_ON_MS		500	/* durée d'allumage d'un pas de la séquence */
++#define T_OFF_MS	250	/* pause entre deux pas */
++#define T_FEEDBACK_MS	200	/* flash de la LED du switch pressé */
++
++/* Séquence prédéfinie : uniquement les LEDs 1 à 4 */
++static const int sequence[MAX_ROUNDS] = {
++	1, 3, 2, 4, 4, 1, 2, 3, 1, 4,
++	3, 2, 2, 4, 1, 3, 4, 2, 1, 3,
++};
++
++/*
++ * Association switch -> LED, indexée par (code - KEY_1).
++ * Le driver émet KEY_1 + (sw - 1) pour le switch sw, et bascule la LED sw - 1 :
++ * switch 1 -> LED0 (centre), switch 2 -> LED1 (gauche), ...
++ * À adapter ici si la disposition des switches du GUI vExt diffère.
++ */
++static const int key_to_led[NB_LEDS] = { 0, 1, 2, 3, 4 };
++
++static int led_fd[NB_LEDS];
++
++/* ---------- LEDs ---------- */
++
++static void sleep_ms(int ms)
++{
++	usleep(ms * 1000);
++}
++
++static int led_write(int led, int on)
++{
++	const char *val = on ? "1" : "0";
++
++	if (lseek(led_fd[led], 0, SEEK_SET) < 0 ||
++	    write(led_fd[led], val, 1) < 0) {
++		perror("led_write");
++		return -1;
++	}
++	return 0;
++}
++
++static void leds_all(int on)
++{
++	for (int i = 0; i < NB_LEDS; i++)
++		led_write(i, on);
++}
++
++static int leds_open(void)
++{
++	char path[64];
++
++	for (int i = 0; i < NB_LEDS; i++) {
++		snprintf(path, sizeof(path), LED_PATH_FMT, i);
++		led_fd[i] = open(path, O_WRONLY);
++		if (led_fd[i] < 0) {
++			fprintf(stderr, "Impossible d'ouvrir %s : %s\n", path, strerror(errno));
++			while (--i >= 0)
++				close(led_fd[i]);
++			return -1;
++		}
++	}
++	return 0;
++}
++
++static void leds_close(void)
++{
++	for (int i = 0; i < NB_LEDS; i++)
++		close(led_fd[i]);
++}
++
++/* ---------- Switches ---------- */
++
++/* Vide les événements en attente (appuis faits pendant la séquence, relâches...) */
++static void flush_events(int fd)
++{
++	struct input_event ev;
++
++	while (read(fd, &ev, sizeof(ev)) == sizeof(ev))
++		;
++}
++
++/*
++ * Attend le prochain appui (EV_KEY, value 1) et retourne la LED associée,
++ * ou -1 en cas d'erreur. Les relâches et les SYN_REPORT sont ignorés.
++ * fd est ouvert en O_NONBLOCK : poll() fait l'attente, read() vide le buffer.
++ */
++static int wait_press(int fd)
++{
++	struct pollfd pfd = { .fd = fd, .events = POLLIN };
++	struct input_event ev;
++	ssize_t n;
++
++	for (;;) {
++		if (poll(&pfd, 1, -1) < 0) {
++			if (errno == EINTR)
++				continue;
++			perror("poll");
++			return -1;
++		}
++
++		for (;;) {
++			n = read(fd, &ev, sizeof(ev));
++			if (n < 0) {
++				if (errno == EAGAIN)
++					break;		/* buffer vide : retour au poll */
++				if (errno == EINTR)
++					continue;
++				perror("read");
++				return -1;
++			}
++			if (n != sizeof(ev))
++				return -1;
++
++			if (ev.type == EV_KEY && ev.value == 1 &&
++			    ev.code >= KEY_1 && ev.code < KEY_1 + NB_LEDS)
++				return key_to_led[ev.code - KEY_1];
++		}
++	}
++}
++
++/* ---------- Jeu ---------- */
++
++static void play_sequence(int len)
++{
++	for (int i = 0; i < len; i++) {
++		led_write(sequence[i], 1);
++		sleep_ms(T_ON_MS);
++		led_write(sequence[i], 0);
++		sleep_ms(T_OFF_MS);
++	}
++}
++
++/*
++ * Le joueur reproduit les len premiers pas.
++ * Retourne 1 si réussi, 0 en cas d'erreur, -1 en cas d'erreur système.
++ *
++ * Note : l'ISR du driver bascule elle-même la LED du switch pressé ;
++ * on réécrit donc systématiquement l'état voulu après chaque appui.
++ */
++static int player_turn(int fd, int len)
++{
++	int led;
++
++	for (int i = 0; i < len; i++) {
++		do {
++			led = wait_press(fd);
++			if (led < 0)
++				return -1;
++			if (led == LED_CENTER)
++				led_write(LED_CENTER, 1);	/* centre ignoré : on rétablit */
++		} while (led == LED_CENTER);
++
++		/* feedback : flash de la LED pressée, puis retour à "centre seul" */
++		leds_all(0);
++		led_write(led, 1);
++		sleep_ms(T_FEEDBACK_MS);
++		led_write(led, 0);
++
++		if (led != sequence[i])
++			return 0;
++
++		led_write(LED_CENTER, 1);
++	}
++	return 1;
++}
++
++int main(void)
++{
++	int fd, round, ret, score = 0;
++
++	if (leds_open() < 0) {
++		fprintf(stderr, "Le driver vext est-il charge (insmod access.ko) ?\n");
++		return EXIT_FAILURE;
++	}
++
++	fd = open(INPUT_DEV, O_RDONLY | O_NONBLOCK);
++	if (fd < 0) {
++		fprintf(stderr, "Impossible d'ouvrir %s : %s\n", INPUT_DEV, strerror(errno));
++		leds_close();
++		return EXIT_FAILURE;
++	}
++
++	/* prêt : toutes les LEDs allumées, n'importe quel switch pour démarrer */
++	leds_all(1);
++	printf("Simon pret : appuyez sur un switch pour commencer\n");
++
++	flush_events(fd);
++	if (wait_press(fd) < 0)
++		goto out;
++
++	for (round = 1; round <= MAX_ROUNDS; round++) {
++		printf("Tour %d\n", round);
++
++		leds_all(0);
++		sleep_ms(T_START_MS);
++
++		play_sequence(round);
++
++		flush_events(fd);		/* appuis faits pendant la séquence ignorés */
++		led_write(LED_CENTER, 1);	/* à toi de jouer */
++
++		ret = player_turn(fd, round);
++		if (ret < 0)
++			goto out;
++		if (ret == 0) {
++			printf("Perdu ! Tours reussis : %d\n", score);
++			goto out;
++		}
++		score = round;
++	}
++
++	printf("Bravo, les %d tours sont reussis !\n", MAX_ROUNDS);
++
++out:
++	leds_all(0);
++	close(fd);
++	leds_close();
++	return EXIT_SUCCESS;
++}
+\ No newline at end of file

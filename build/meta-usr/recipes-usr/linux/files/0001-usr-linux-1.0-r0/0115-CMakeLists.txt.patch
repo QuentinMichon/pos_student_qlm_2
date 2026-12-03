@@ -1,7 +1,10 @@
---- /dev/null	2026-06-22 09:52:29.860520107 +0200
-+++ ./src/examples/CMakeLists.txt	2025-09-25 16:09:37.253015141 +0200
-@@ -0,0 +1,4 @@
+--- a/src/examples/CMakeLists.txt
++++ b/src/examples/CMakeLists.txt
+@@ -0,0 +1,6 @@
 +
 +add_executable(hello hello.c)
++add_executable(simon simon.c)
 +
 +target_link_libraries(hello c)
++target_link_libraries(simon c)
+\ No newline at end of file

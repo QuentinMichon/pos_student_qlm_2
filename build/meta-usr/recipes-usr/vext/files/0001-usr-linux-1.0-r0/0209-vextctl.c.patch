@@ -1,16 +1,11 @@
 --- a/src/vext/vextctl.c
 +++ b/src/vext/vextctl.c
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,138 @@
 +/*
-+ * vextctl.c - lab06 POS
++ * vextctl.c - POS lab06 / lab08
 + *
-+ * Pilote les LEDs de vExt via le framework LED de Linux (sysfs) :
-+ *   - allume les LEDs une à une : LED0, LED1, ..., LED4
-+ *   - puis les éteint une à une dans l'ordre inverse : LED4, ..., LED0
-+ * avec un intervalle de 750 ms entre chaque LED.
-+ *
-+ * Le driver (access_mod.ko / access.ko) doit être chargé : il crée
-+ * /sys/class/leds/vext_led0 ... vext_led4.
++ *   vextctl [/dev/input/eventN]  : lit en boucle les événements input des switches
++ *   vextctl leds                 : chenillard sur les LEDs (sysfs, lab06)
 + */
 +
 +#include <stdio.h>
@@ -19,73 +14,110 @@
 +#include <unistd.h>
 +#include <fcntl.h>
 +#include <errno.h>
++#include <linux/input.h>
 +
 +#define NB_LEDS		5
 +#define DELAY_US	750000	/* 750 ms */
-+
 +#define LED_PATH_FMT	"/sys/class/leds/vext_led%d/brightness"
++#define DEFAULT_INPUT	"/dev/input/event0"
++
++/* ---------- lab08 : événements input ---------- */
++
++static const char *type_name(unsigned short type)
++{
++	switch (type) {
++	case EV_SYN: return "EV_SYN";
++	case EV_KEY: return "EV_KEY";
++	default:     return "?";
++	}
++}
++
++static int read_events(const char *path)
++{
++	struct input_event ev;
++	ssize_t n;
++	int fd;
++
++	fd = open(path, O_RDONLY);
++	if (fd < 0) {
++		fprintf(stderr, "Impossible d'ouvrir %s : %s\n", path, strerror(errno));
++		return EXIT_FAILURE;
++	}
++
++	printf("Lecture de %s (Ctrl-C pour quitter)\n", path);
++
++	for (;;) {
++		/* bloquant : read() dort jusqu'au prochain événement */
++		n = read(fd, &ev, sizeof(ev));
++		if (n < 0) {
++			if (errno == EINTR)
++				continue;
++			perror("read");
++			break;
++		}
++		if (n != sizeof(ev)) {
++			fprintf(stderr, "lecture partielle (%zd octets)\n", n);
++			break;
++		}
++
++		printf("type %u (%s), code %u, value %d\n",
++		       ev.type, type_name(ev.type), ev.code, ev.value);
++	}
++
++	close(fd);
++	return EXIT_FAILURE;
++}
++
++/* ---------- lab06 : chenillard LEDs (inchangé) ---------- */
 +
 +static int led_fd[NB_LEDS];
 +
-+/* Écrit la valeur (0 ou 1) dans l'entrée brightness d'une LED */
 +static int led_write(int led, int on)
 +{
 +	const char *val = on ? "1" : "0";
 +
-+	/* repositionner le curseur du fichier sysfs à 0 avant chaque écriture */
 +	if (lseek(led_fd[led], 0, SEEK_SET) < 0) {
 +		perror("lseek");
 +		return -1;
 +	}
-+
 +	if (write(led_fd[led], val, strlen(val)) < 0) {
 +		perror("write");
 +		return -1;
 +	}
-+
 +	return 0;
 +}
 +
 +static void close_leds(int n)
 +{
-+	int i;
-+
-+	for (i = 0; i < n; i++)
++	for (int i = 0; i < n; i++)
 +		close(led_fd[i]);
 +}
 +
-+int main(void)
++static int led_demo(void)
 +{
 +	char path[64];
 +	int i;
 +
-+	/* ouverture des cinq entrées brightness */
 +	for (i = 0; i < NB_LEDS; i++) {
 +		snprintf(path, sizeof(path), LED_PATH_FMT, i);
-+
 +		led_fd[i] = open(path, O_WRONLY);
 +		if (led_fd[i] < 0) {
 +			fprintf(stderr, "Impossible d'ouvrir %s : %s\n", path, strerror(errno));
-+			fprintf(stderr, "Le driver vext est-il charge (insmod) ?\n");
 +			close_leds(i);
 +			return EXIT_FAILURE;
 +		}
 +	}
 +
-+    /* tout etteindre avant de commencer */
-+    for(i = 0; i < NB_LEDS; i++) {
-+        if (led_write(i, 0) < 0)
-+            goto err;
-+    }
++	for (i = 0; i < NB_LEDS; i++)
++		if (led_write(i, 0) < 0)
++			goto err;
 +
-+	/* allumage une à une : LED0, LED1, ..., LED4 */
 +	for (i = 0; i < NB_LEDS; i++) {
 +		if (led_write(i, 1) < 0)
 +			goto err;
 +		usleep(DELAY_US);
 +	}
 +
-+	/* extinction une à une dans l'ordre inverse : LED4, ..., LED0 */
 +	for (i = NB_LEDS - 1; i >= 0; i--) {
 +		if (led_write(i, 0) < 0)
 +			goto err;
@@ -95,9 +127,16 @@
 +
 +	close_leds(NB_LEDS);
 +	return EXIT_SUCCESS;
-+
 +err:
 +	close_leds(NB_LEDS);
 +	return EXIT_FAILURE;
++}
++
++int main(int argc, char *argv[])
++{
++	if (argc > 1 && strcmp(argv[1], "leds") == 0)
++		return led_demo();
++
++	return read_events(argc > 1 ? argv[1] : DEFAULT_INPUT);
 +}
 \ No newline at end of file

@@ -1,6 +1,6 @@
 --- a/src/modules/access.c
 +++ b/src/modules/access.c
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,456 @@
 +/*
 + * access.c
 + *
@@ -61,6 +61,10 @@
 +	struct device *dev;
 +	int irq;
 +
++	// input device pour le joystick Sense HAT
++	struct input_dev *input;
++	u8 switch_idx; // dernier switch pressé (1..5)
++
 +#ifdef VEXT_RPISENSE
 +	struct rpisense_data sense; // propre a rpi4 
 +#endif
@@ -84,13 +88,34 @@
 +
 +static irqreturn_t process_input(int irq, void *dev_id)
 +{
-+	/* A completer (POS) */
++	struct vext_priv *priv = dev_id;
++
++	unsigned long flags;
++	unsigned int code;
++	u8 sw;
++
++	spin_lock_irqsave(&priv->lock, flags);
++	sw = priv->switch_idx;		/* dernier switch pressé */
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	code = KEY_1 + (sw - 1);		/* code Linux du switch */
++
++	input_report_key(priv->input, code, 1);	/* appui */
++	input_sync(priv->input);
++	input_report_key(priv->input, code, 0);	/* relâchement */
++	input_sync(priv->input);
++
++	dev_info(priv->dev, "switch %u -> input_report_key %u\n", sw, code);
++
 +	return IRQ_HANDLED;
 +}
 +
 +static irqreturn_t switch_isr(int irq, void *dev_id)
 +{
 +	struct vext_priv *priv = dev_id;
++
++	irqreturn_t ret = IRQ_HANDLED;
++
 +	u16 ctrl = ioread16(priv->base + VEXT_IRQ_CTRL_OFFSET);
 +	u8 sw;
 +
@@ -110,16 +135,18 @@
 +		/* garder le sysfs cohérent avec le registre */
 +		priv->leds[sw - 1].cdev.brightness = (leds & (1 << (sw - 1))) ? 1 : 0;
 +
++		priv->switch_idx = sw;		/* dernier switch pressé */
++
 +		spin_unlock(&priv->lock);
++
++		ret = IRQ_WAKE_THREAD;		/* pour process_input() */
 +	}
 +
 +	/* acquitter : baisse la ligne en gardant IRQ_ENABLE (sinon ton
 +	 * vext_write QEMU désactive les IRQ, bit 7 relu à chaque écriture) */
 +	iowrite16(VEXT_IRQ_EN | VEXT_IRQ_CLEAR, priv->base + VEXT_IRQ_CTRL_OFFSET);
 +
-+	dev_info(priv->dev, "switch %u presse\n", sw);
-+
-+	return IRQ_HANDLED;
++	return ret;
 +}
 +
 +static void led_set(struct led_classdev *led_cdev, enum led_brightness brightness)
@@ -140,13 +167,14 @@
 +	} else {			// LED OFF
 +		leds &= ~( 0b1 << led->idx );
 +	}
-+
++	
 +	iowrite16(leds, priv->base + VEXT_LED_OFFSET);
 +	spin_unlock_irqrestore(&priv->lock, flags);
 +
 +	/* end zone critique */
 +}
 +
++#ifdef VEXT_RPISENSE
 +static void led_set_blocking(struct led_classdev *led_cdev, enum led_brightness brightness)
 +{
 +	struct vext_led *led = container_of(led_cdev, struct vext_led, cdev);
@@ -160,6 +188,7 @@
 +{
 +	/* A completer (POS) */
 +}
++#endif /* VEXT_RPISENSE */
 +
 +static ssize_t vext_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 +{
@@ -173,6 +202,7 @@
 +	return len;
 +}
 +
++#ifdef VEXT_RPISENSE
 +static int rpi4_probe(struct platform_device *pdev)
 +{
 +	struct device *dev = &pdev->dev;
@@ -217,7 +247,7 @@
 +		}
 +
 +		led->cdev.max_brightness = 1;
-+		led->cdev.brightness_set = led_set_blocking;		// callback set
++		led->cdev.brightness_set_blocking = led_set_blocking;		// callback set
 +
 +		/* sysfs cohérent avec l'état initial écrit ci-dessus */
 +		if (i == 0 || i == 2 || i == 4) {
@@ -238,6 +268,7 @@
 +
 +	return 0;
 +}
++#endif /* VEXT_RPISENSE */
 +
 +static int virt32_probe(struct platform_device *pdev) {
 +	
@@ -303,6 +334,26 @@
 +		}
 +	}
 +
++	/* 5. input device pour le joystick Sense HAT */
++	priv->input = devm_input_allocate_device(dev);
++	if (!priv->input) {
++		return -ENOMEM;
++	}
++
++	priv->input->name = "vext_switches";
++	priv->input->phys = "vext/input0";
++	priv->input->id.bustype = BUS_HOST;
++	priv->input->dev.parent = dev;
++
++	/* on déclare les codes que le device peut émettre : un par switch */
++	for (i = 0; i < VEXT_NB_LEDS; i++) {
++		input_set_capability(priv->input, EV_KEY, KEY_1 + i);
++		pr_info("vext_probe : input_set_capability EV_KEY %d\n", KEY_1 + i);
++	}
++
++	ret = input_register_device(priv->input);
++	if (ret)
++		return dev_err_probe(dev, ret, "input_register_device impossible\n");
 +
 +	/* 5. interruption */
 +	priv->irq = platform_get_irq(pdev, 0);	// numéro Linux, pas 45
@@ -311,7 +362,8 @@
 +		return priv->irq;
 +	}
 +
-+	ret = devm_request_irq(dev, priv->irq, switch_isr, IRQF_TRIGGER_HIGH, "vext", priv);
++		ret = devm_request_threaded_irq(dev, priv->irq, switch_isr, process_input,
++			IRQF_TRIGGER_HIGH, "vext", priv);
 +
 +	if (ret) {
 +		return dev_err_probe(dev, ret, "request_irq impossible\n");
@@ -344,8 +396,10 @@
 +
 +	if(strcmp(type, "virt32") == 0) {
 +		ret = virt32_probe(pdev);
++#ifdef VEXT_RPISENSE
 +	} else if(strcmp(type, "rpi4") == 0) {
 +		ret = rpi4_probe(pdev);
++#endif /* VEXT_RPISENSE */
 +	} else {
 +		return dev_err_probe(dev, -EINVAL, "type de plateforme inconnu : %s\n", type);
 +	}
@@ -357,7 +411,7 @@
 +{
 +	struct vext_priv *priv = platform_get_drvdata(pdev);
 +
-+#ifdef RPI_TARGET
++#ifdef VEXT_RPISENSE
 +	rpisense_display_led(&priv->sense, 0, false);
 +	rpisense_display_led(&priv->sense, 2, false);
 +	rpisense_display_led(&priv->sense, 4, false);
