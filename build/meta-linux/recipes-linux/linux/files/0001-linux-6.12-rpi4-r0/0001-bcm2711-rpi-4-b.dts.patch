@@ -14,7 +14,7 @@
  	cam1_reg: regulator-cam1 {
  		compatible = "regulator-fixed";
  		regulator-name = "cam1-reg";
-@@ -508,3 +509,24 @@
+@@ -508,3 +509,29 @@
  		eth_led1 = <&phy1>,"led-modes:4";
  	};
  };
@@ -37,5 +37,10 @@
 +	memory@0 {
 +		device_type = "memory";
 +		reg = <0x0 0x0 0x3b400000>;
++	};
++
++	vext {
++		compatible = "rpi4,vext";
++		platform_type = "rpi4";
 +	};
 +};

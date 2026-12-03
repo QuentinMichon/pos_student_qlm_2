@@ -1,6 +1,6 @@
 --- a/src/modules/access.c
 +++ b/src/modules/access.c
-@@ -0,0 +1,456 @@
+@@ -0,0 +1,532 @@
 +/*
 + * access.c
 + *
@@ -18,6 +18,7 @@
 +#include <linux/input.h>
 +#include <linux/slab.h>
 +#include <linux/of.h>
++#include <linux/mutex.h> 
 +
 +#include <asm/io.h>
 +
@@ -67,6 +68,7 @@
 +
 +#ifdef VEXT_RPISENSE
 +	struct rpisense_data sense; // propre a rpi4 
++	struct mutex sense_lock;
 +#endif
 +
 +//#ifndef VEXT_RPISENSE			// propre a virt32
@@ -75,6 +77,33 @@
 +	
 +	struct vext_led leds[VEXT_NB_LEDS];
 +};
++
++
++/*
++ * Enregistrement auprès du framework input, commun virt32 / rpi4 :
++ * même nom et mêmes codes (KEY_1..KEY_5) sur les deux plateformes.
++ */
++static int vext_input_init(struct vext_priv *priv)
++{
++	struct input_dev *input;
++	int i;
++
++	input = devm_input_allocate_device(priv->dev);
++	if (!input)
++		return -ENOMEM;
++
++	input->name       = "vext_switches";
++	input->phys       = "vext/input0";
++	input->id.bustype = BUS_HOST;
++
++	for (i = 0; i < VEXT_NB_LEDS; i++)
++		input_set_capability(input, EV_KEY, KEY_1 + i);
++
++	priv->input = input;
++
++	return input_register_device(input);
++}
++
 +
 +
 +/*
@@ -175,18 +204,68 @@
 +}
 +
 +#ifdef VEXT_RPISENSE
-+static void led_set_blocking(struct led_classdev *led_cdev, enum led_brightness brightness)
++static int led_set_blocking(struct led_classdev *led_cdev, enum led_brightness brightness)
 +{
 +	struct vext_led *led = container_of(led_cdev, struct vext_led, cdev);
 +	struct vext_priv *priv = led->priv;
-+	
++
++	mutex_lock(&priv->sense_lock);
 +	rpisense_display_led(&priv->sense, led->idx, brightness);
++	mutex_unlock(&priv->sense_lock);
++
++	return 0;
++}
++
++/* bits du joystick (rpisense.h) -> numéro de switch vExt */
++static int joystick_to_switch(int key)
++{
++	switch (key) {
++	case CENTER: return 1;
++	case LEFT:   return 2;
++	case UP:     return 3;
++	case RIGHT:  return 4;
++	case DOWN:   return 5;
++	default:     return 0;	/* 0 = relâche, <0 = erreur I2C, combinaison : ignorés */
++	}
++}
++
++/* bascule une LED depuis le driver, en gardant le sysfs cohérent */
++static void vext_toggle_led(struct vext_priv *priv, int idx)
++{
++	struct led_classdev *cdev = &priv->leds[idx].cdev;
++	bool on;
++
++	mutex_lock(&priv->sense_lock);
++	on = !cdev->brightness;
++	rpisense_display_led(&priv->sense, idx, on);
++	cdev->brightness = on;		/* comme l'ISR virt32 : sysfs à jour */
++	mutex_unlock(&priv->sense_lock);
 +}
 +
 +/* sous VEXT_RPISENSE */
 +void rpisense_process_switch(struct platform_device *pdev, int key)
 +{
-+	/* A completer (POS) */
++	struct vext_priv *priv = platform_get_drvdata(pdev);
++	int sw = joystick_to_switch(key);
++	unsigned int code;
++
++	if(!sw) {
++		return;		/* relâche ou erreur I2C ou combinaison : ignorés */
++	}
++
++	code = KEY_1 + (sw - 1);		/* code Linux du switch */
++
++	vext_toggle_led(priv, sw - 1);	/* bascule la LED correspondante */
++
++	input_report_key(priv->input, code, 1);	/* appui */
++	input_sync(priv->input);
++	input_report_key(priv->input, code, 0);	/* relâchement */
++	input_sync(priv->input);
++
++	
++
++	dev_info(&pdev->dev, "joystick 0x%02x -> switch %d -> input_report_key %u\n",key, sw, code);
++
 +}
 +#endif /* VEXT_RPISENSE */
 +
@@ -221,6 +300,14 @@
 +
 +	priv->dev = dev;
 +	platform_set_drvdata(pdev, priv);
++
++	mutex_init(&priv->sense_lock);
++
++	/* device input AVANT rpisense : le kthread joystick ne doit jamais
++	 * pouvoir l'utiliser avant qu'il existe (ni après sa libération) */
++	ret = vext_input_init(priv);
++	if (ret)
++		return dev_err_probe(dev, ret, "enregistrement input impossible\n");
 +
 +	ret = rpisense_init(&priv->sense);		/* client I2C 0x46 + thread joystick */
 +	
@@ -263,6 +350,10 @@
 +				"enregistrement de %s impossible\n", led->cdev.name);
 +		}
 +	}
++
++	/* en DERNIER : le kthread tourne déjà, il n'appelle le handler
++	 * qu'une fois handler et pdev renseignés */
++	rpisense_joystick_handler_register(&priv->sense, pdev, rpisense_process_switch);
 +
 +	dev_info(dev, "probe rpi4 OK : LED0-LED2-LED4 allumees\n");
 +
@@ -334,28 +425,12 @@
 +		}
 +	}
 +
-+	/* 5. input device pour le joystick Sense HAT */
-+	priv->input = devm_input_allocate_device(dev);
-+	if (!priv->input) {
-+		return -ENOMEM;
-+	}
-+
-+	priv->input->name = "vext_switches";
-+	priv->input->phys = "vext/input0";
-+	priv->input->id.bustype = BUS_HOST;
-+	priv->input->dev.parent = dev;
-+
-+	/* on déclare les codes que le device peut émettre : un par switch */
-+	for (i = 0; i < VEXT_NB_LEDS; i++) {
-+		input_set_capability(priv->input, EV_KEY, KEY_1 + i);
-+		pr_info("vext_probe : input_set_capability EV_KEY %d\n", KEY_1 + i);
-+	}
-+
-+	ret = input_register_device(priv->input);
++	/* 5. device input des switches (AVANT l'IRQ) */
++	ret = vext_input_init(priv);
 +	if (ret)
-+		return dev_err_probe(dev, ret, "input_register_device impossible\n");
++		return dev_err_probe(dev, ret, "enregistrement input impossible\n");
 +
-+	/* 5. interruption */
++	/* 6. interruption */
 +	priv->irq = platform_get_irq(pdev, 0);	// numéro Linux, pas 45
 +
 +	if (priv->irq < 0) {
@@ -370,7 +445,7 @@
 +	}	
 +
 +
-+	/* 6. activer l'IRQ côté vExt, APRÈS avoir installé le handler */
++	/* 7. activer l'IRQ côté vExt, APRÈS avoir installé le handler */
 +	/* activer l'IRQ côté vExt (+ clear d'une éventuelle IRQ en attente),
 +	 * APRÈS avoir installé le handler */
 +	iowrite16(VEXT_IRQ_EN | VEXT_IRQ_CLEAR, priv->base + VEXT_IRQ_CTRL_OFFSET);
@@ -406,6 +481,7 @@
 +
 +	return ret;
 +}
++
 +
 +static void vext_remove(struct platform_device *pdev)
 +{

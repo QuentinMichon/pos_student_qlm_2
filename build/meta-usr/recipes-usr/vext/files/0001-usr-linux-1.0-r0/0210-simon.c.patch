@@ -1,6 +1,6 @@
 --- a/src/examples/simon.c
 +++ b/src/examples/simon.c
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,292 @@
 +/*
 + * simon.c - POS lab08, étape 8.4
 + *
@@ -22,6 +22,15 @@
 +#include <errno.h>
 +#include <poll.h>
 +#include <linux/input.h>
++#include <dirent.h>
++#include <sys/ioctl.h>
++
++#define INPUT_DIR	"/dev/input"
++
++/* nom du device input enregistré par le driver (input->name), surchargeable par -D */
++#ifndef VEXT_INPUT_NAME
++#define VEXT_INPUT_NAME	"vext_switches"
++#endif
 +
 +#define NB_LEDS		5
 +#define LED_CENTER	0
@@ -97,6 +106,45 @@
 +{
 +	for (int i = 0; i < NB_LEDS; i++)
 +		close(led_fd[i]);
++}
++
++/* Ouvre (O_NONBLOCK) l'entrée /dev/input/event* nommée VEXT_INPUT_NAME, -1 sinon */
++static int open_vext_input(void)
++{
++	struct dirent *e;
++	char path[300], name[64];
++	DIR *d;
++	int fd;
++
++	d = opendir(INPUT_DIR);
++	if (!d) {
++		perror(INPUT_DIR);
++		return -1;
++	}
++
++	while ((e = readdir(d)) != NULL) {
++		if (strncmp(e->d_name, "event", 5) != 0)
++			continue;
++
++		snprintf(path, sizeof(path), INPUT_DIR "/%s", e->d_name);
++		fd = open(path, O_RDONLY | O_NONBLOCK);
++		if (fd < 0)
++			continue;
++
++		memset(name, 0, sizeof(name));
++		if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0 &&
++		    strcmp(name, VEXT_INPUT_NAME) == 0) {
++			printf("Entree trouvee : %s (\"%s\")\n", path, name);
++			closedir(d);
++			return fd;
++		}
++		close(fd);
++	}
++
++	closedir(d);
++	fprintf(stderr, "Aucune entree \"%s\" dans %s : le module est-il charge ?\n",
++		VEXT_INPUT_NAME, INPUT_DIR);
++	return -1;
 +}
 +
 +/* ---------- Switches ---------- */
@@ -181,9 +229,7 @@
 +				led_write(LED_CENTER, 1);	/* centre ignoré : on rétablit */
 +		} while (led == LED_CENTER);
 +
-+		/* feedback : flash de la LED pressée, puis retour à "centre seul" */
-+		leds_all(0);
-+		led_write(led, 1);
++		/* le driver vient d'allumer la LED pressée : on la laisse visible, puis on l'éteint */
 +		sleep_ms(T_FEEDBACK_MS);
 +		led_write(led, 0);
 +
@@ -204,9 +250,8 @@
 +		return EXIT_FAILURE;
 +	}
 +
-+	fd = open(INPUT_DEV, O_RDONLY | O_NONBLOCK);
++	fd = open_vext_input();
 +	if (fd < 0) {
-+		fprintf(stderr, "Impossible d'ouvrir %s : %s\n", INPUT_DEV, strerror(errno));
 +		leds_close();
 +		return EXIT_FAILURE;
 +	}
