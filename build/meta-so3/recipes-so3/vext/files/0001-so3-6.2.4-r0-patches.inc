@@ -16,4 +16,5 @@ SRC_URI += "\
     file://0212-virt32_fb_defconfig.patch \ 
     file://0213-virt32.dts.patch \ 
     file://0214-.ib_last_toolchain.patch \ 
+    file://0215-vextctl.c.patch \ 
 "

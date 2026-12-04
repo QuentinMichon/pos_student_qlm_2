@@ -1,0 +1,79 @@
+--- a/usr/src/vextctl.c
++++ b/usr/src/vextctl.c
+@@ -0,0 +1,75 @@
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <errno.h>
++
++#define LED_PATH_FMT	"/dev/vext_led%d" 
++#define NB_LEDS		    5
++#define DELAY_US	    750000	/* 750 ms */
++
++int led_fd[NB_LEDS];
++
++static int led_write(int led, int on)
++{
++	const char *val = on ? "1" : "0";
++
++	if (write(led_fd[led], val, strlen(val)) < 0) {
++		perror("write");
++		return -1;
++	}
++	return 0;
++}
++
++static void close_leds(int n)
++{
++	for (int i = 0; i < n; i++)
++		close(led_fd[i]);
++}
++
++static int led_demo(void) {
++	char path[64];
++	int i;
++
++	for (i = 0; i < NB_LEDS; i++) {
++		snprintf(path, sizeof(path), LED_PATH_FMT, i);
++		led_fd[i] = open(path, O_WRONLY);
++		if (led_fd[i] < 0) {
++			fprintf(stderr, "Impossible d'ouvrir %s : %s\n", path, strerror(errno));
++			close_leds(i);
++			return EXIT_FAILURE;
++		}
++	}
++
++	for (i = 0; i < NB_LEDS; i++)
++		if (led_write(i, 0) < 0)
++			goto err;
++
++	for (i = 0; i < NB_LEDS; i++) {
++		if (led_write(i, 1) < 0)
++			goto err;
++		usleep(DELAY_US);
++	}
++
++	for (i = NB_LEDS - 1; i >= 0; i--) {
++		if (led_write(i, 0) < 0)
++			goto err;
++		if (i > 0)
++			usleep(DELAY_US);
++	}
++
++	close_leds(NB_LEDS);
++	return EXIT_SUCCESS;
++err:
++	close_leds(NB_LEDS);
++	return EXIT_FAILURE;
++}
++
++
++
++
++int main(int argc, char *argv[])
++{
++	return led_demo();
++}
+\ No newline at end of file

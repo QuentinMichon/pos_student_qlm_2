@@ -1,6 +1,6 @@
---- /dev/null
+--- a/so3/devices/vext.c
 +++ b/so3/devices/vext.c
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,164 @@
 +/*
 + * Copyright (C) 2014-2020 Daniel Rossier <daniel.rossier@heig-vd.ch>
 + * Copyright (C) 2020 David Truan <david.truan@heig-vd.ch>
@@ -37,6 +37,18 @@
 +
 +#include <uapi/linux/input.h>
 +
++#include <spinlock.h>
++#include <asm/io.h>
++
++#define VEXT_NB_LEDS     5
++#define VEXT_LED_OFFSET  0x3A
++#define VEXT_LEDS_024    ((1 << 0) | (1 << 2) | (1 << 4))
++
++typedef struct {
++	void *base;          /* adresse virtuelle des registres vExt */
++	spinlock_t lock;
++} vext_priv_t;
++
 +/*
 + * Driver SO3 du peripherique vExt (labo 09/10/11)
 + *
@@ -48,7 +60,34 @@
 +
 +static int vext_write(int fd, const void *buffer, int count)
 +{
-+	/* A completer (POS) */
++	struct devclass *cdev = devclass_by_fd(fd);
++	vext_priv_t *priv = devclass_get_priv(cdev);
++	int idx = devclass_fd_to_id(fd);          /* /dev/vext_led3 -> 3 */
++	unsigned long flags;
++	uint16_t leds;
++	bool on;
++
++	if(buffer == NULL || count < 1) {
++		return -EINVAL;
++	}
++
++	char c = ((const char *) buffer)[0];
++
++	if (c != '0' && c != '1')
++		return count;
++
++	on = (c == '1');
++
++	flags = spin_lock_irqsave(&priv->lock);
++	leds = ioread16(priv->base + VEXT_LED_OFFSET);
++	if (on)
++		leds |= (1 << idx);
++	else
++		leds &= ~(1 << idx);
++	iowrite16(priv->base + VEXT_LED_OFFSET, leds);
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	return count;
 +}
 +
 +static irq_return_t process_input(int irq, void *dev_id)
@@ -72,10 +111,48 @@
 +	/* A completer (POS) */
 +}
 +
++
++
++static struct file_operations vext_led_fops = { .write = vext_write };
++
++static struct devclass vext_led_cdev = {
++	.class    = "vext_led",
++	.type     = VFS_TYPE_DEV_CHAR,
++	.fops     = &vext_led_fops,
++	.id_start = 0,
++	.id_end   = VEXT_NB_LEDS - 1,
++};
++
 +int vext_mmio_init(dev_t *dev, int fdt_offset)
 +{
-+	/* A completer (POS) */
++	const struct fdt_property *prop;
++	int prop_len;
++	vext_priv_t *priv;
++
++	priv = malloc(sizeof(*priv));
++	BUG_ON(!priv);
++	memset(priv, 0, sizeof(*priv));
++
++	/* reg = <paddr size> : 2 cellules de 32 bits sur virt32 */
++	prop = fdt_get_property(__fdt_addr, fdt_offset, "reg", &prop_len);
++	BUG_ON(!prop);
++	priv->base = (void *) io_map(fdt32_to_cpu(((const fdt32_t *) prop->data)[0]),
++				     fdt32_to_cpu(((const fdt32_t *) prop->data)[1]));
++
++	spin_lock_init(&priv->lock);
++
++	/* test (9.4 étape 2) : LED0, LED2, LED4 allumées */
++	iowrite16(priv->base + VEXT_LED_OFFSET, VEXT_LEDS_024);
++
++	dev_set_drvdata(dev, priv);
++	devclass_register(dev, &vext_led_cdev);
++	devclass_set_priv(&vext_led_cdev, priv);
++
++	printk("vext: init OK @ %p, LED0/2/4 allumees\n", priv->base);
++	return 0;
 +}
++
++REGISTER_DRIVER_POSTCORE("virt32,vext", vext_mmio_init);
 +
 +/* sous CONFIG_RPI_SENSE */
 +int vext_rpi4_init(dev_t *dev, int fdt_offset)
