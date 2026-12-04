@@ -82,19 +82,3 @@ L'objectif de cette étape est de reprendre l'application ``simon`` développée
 #. Ajouter l'application dans les ``CMakeLists.txt`` pour la compiler.
 #. Valider le bon fonctionnement.
 
-Rendu du laboratoire
-====================
-
-Pour rendre les laboratoires, il faut s'assurer que tout est commit et push sur GitLab.
-Attention à ne commit que les modifications utiles et concernant le laboratoire !
-Par exemple, il n'est pas nécessaire de commit les fichiers résultant de compilation
-(programme, module, ...). Ne pas hésiter à ajouter des règles dans les ``.gitignore`` si besoin.
-
-Ensuite, il faut aller sur la page GitLab de votre repo. Puis, sur le menu à gauche aller dans ``Code > Merge Requests``
-et cliquer sur ``New merge request``. En français, ``merge request`` est traduit pas ``requête de fusion``.
-
-Sélectionnez la branche ``lab10`` comme source et la branche ``dev`` comme cible.
-Revérifiez les changements effectués et continuez.
-
-Finalement, mettez ``Rendu lab10`` comme titre et ajouter ``CDieperink`` comme *Reviewer* (*Relecteur* en français)
-et finalisez en appuyant sur le bouton pour créer la *merge request*.
