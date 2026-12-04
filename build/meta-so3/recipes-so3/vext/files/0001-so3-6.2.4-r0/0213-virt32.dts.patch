@@ -1,0 +1,19 @@
+--- a/so3/dts/virt32.dts
++++ b/so3/dts/virt32.dts
+@@ -147,6 +147,16 @@
+ 		status = "ok";
+ 	};
+ 	
++	vext@08804000 {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		compatible = "virt32,vext";
++		reg = <0x08804000 0x1000>;
++
++		status = "ok";
++	};
++
+ 	/*
+         https://github.com/psawargaonkar/xvisor-next/blob/95b887c82a37c8d9ee126e061cf4d8f383ec7d01/arch/arm/board/generic/dts/vexpress/a15/vexpress-a15.dtsi
+         https://github.com/avpatel/xvisor-next/blob/master/tests/arm32/vexpress-a15/vexpress-a15-guest.dts
