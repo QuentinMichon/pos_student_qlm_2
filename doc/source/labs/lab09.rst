@@ -130,14 +130,13 @@ Pour *virt32*, il reste à activer le *driver* et à le décrire dans le *device
     comment s'effectue le *parsing* du DT et le remplissage de la structure ``dev_t``,
     reçue par la fonction d'initialisation du *driver* (équivalent d'une fonction ``probe``).
 
-#. Examiner le fichier ITS ``build/meta-bsp/recipes-bsp/so3/files/0001-so3-6.2.4-r0/virt32_so3.its`` utilisé
+#. Examiner le fichier ITS ``build/meta-bsp/recipes-bsp/so3/files/its/virt32_so3.its`` utilisé
     par ``deploy.sh bsp-so3`` et expliquer dans ``lab09.md`` :
 
   * à quelles adresses sont chargés le noyau (``so3.bin``), le *device tree* (``virt32.dtb``)
       et le *ramfs* (``rootfs.fat``), et pourquoi ces adresses ne se chevauchent pas ;
   * le rôle de la propriété ``default`` du noeud ``configurations``, et comment ajouter une
       seconde configuration (par exemple sans *ramfs*) ;
-  * comment ``${IB_SO3_PATH}`` et ``${IB_ROOTFS_PATH}`` sont résolus au moment du build.
 
 #. Compiler *SO3* avec le nouveau *driver*, ainsi que les applications de l'espace utilisateur
     et le *ramfs* (``rootfs.fat``, régénéré automatiquement par la recette ``rootfs-so3``) :

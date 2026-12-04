@@ -96,6 +96,9 @@ agency/rootfs/target/**
 #Don't ignore the ignore file ;-)
 !.gitignore
 !.github
+# Placeholders that keep an otherwise empty directory (e.g. the rootfs overlay
+# /etc/inittab.d) in the repository — hidden, but sources.
+!.gitkeep
 #TaMPLate files for the man documentation
 !*.tmpl
 !.clang-format
